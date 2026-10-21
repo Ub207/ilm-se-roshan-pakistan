@@ -321,11 +321,23 @@ export default function TutorClient({
                   Dobara koshish karein
                 </button>
               )}
+              {/*
+                `offerQuiz` gates both fallbacks: when the failure is not the
+                student's input, the AI is the problem, so offer somewhere
+                else to go. The quiz and the visual lesson are both local and
+                work with no provider at all.
+              */}
               {error.offerQuiz && (
-                <Link href="/quiz" className="btn btn-secondary">
-                  <QuizIcon className="h-4 w-4" />
-                  Tab tak quiz khel lein
-                </Link>
+                <>
+                  <Link href="/quiz" className="btn btn-secondary">
+                    <QuizIcon className="h-4 w-4" />
+                    Tab tak quiz khel lein
+                  </Link>
+                  <Link href="/fractions" className="btn btn-secondary">
+                    <BoltIcon className="h-4 w-4" />
+                    Visual lesson kholen
+                  </Link>
+                </>
               )}
             </div>
           </div>

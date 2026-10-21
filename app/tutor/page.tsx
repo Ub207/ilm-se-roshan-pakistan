@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 
-import { SparkIcon, SUBJECT_ICONS } from "@/components/icons";
+import { BoltIcon, SparkIcon, SUBJECT_ICONS } from "@/components/icons";
 import { MAX_TOPIC_LENGTH, MCQ_COUNT, isSubject } from "@/lib/tutor";
 
 import TutorClient from "./tutor-client";
@@ -45,12 +46,26 @@ export default async function TutorPage({ searchParams }: PageProps<"/tutor">) {
           samjhayega — phir {MCQ_COUNT} practice questions aur agla lesson bhi
           dega.
         </p>
-        {subject && SubjectIcon && (
-          <p className="mt-3.5 inline-flex min-h-9 items-center gap-2 rounded-full border border-pk-200 bg-pk-50 px-3.5 py-1 text-sm font-medium text-pk-800 dark:border-pk-800 dark:bg-pk-950 dark:text-pk-200">
-            <SubjectIcon className="h-4 w-4" />
-            Subject: {subject}
-          </p>
-        )}
+        <div className="mt-3.5 flex flex-wrap items-center gap-2.5">
+          {subject && SubjectIcon && (
+            <p className="inline-flex min-h-9 items-center gap-2 rounded-full border border-pk-200 bg-pk-50 px-3.5 py-1 text-sm font-medium text-pk-800 dark:border-pk-800 dark:bg-pk-950 dark:text-pk-200">
+              <SubjectIcon className="h-4 w-4" />
+              Subject: {subject}
+            </p>
+          )}
+          {/*
+            The Grade 5 visual lesson. It is drawn and marked locally, so it
+            is the one thing a student can always fall back on when the AI
+            is unavailable.
+          */}
+          <Link
+            href="/fractions"
+            className="inline-flex min-h-9 items-center gap-2 rounded-full border border-hairline bg-surface px-3.5 py-1 text-sm font-medium text-foreground transition-colors duration-150 ease-clay hover:border-pk-400 hover:text-pk-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pk-600 dark:hover:text-pk-200"
+          >
+            <BoltIcon className="h-4 w-4" />
+            Visual lesson: Fractions
+          </Link>
+        </div>
       </div>
 
       <TutorClient initialTopic={topic} initialSubject={subject} />

@@ -4,7 +4,7 @@
  * Never import this from a Client Component — it reads OPENROUTER_API_KEY.
  */
 
-import OpenAI, { APIError } from "openai";
+import OpenAI, { APIConnectionTimeoutError, APIError } from "openai";
 
 import {
   MCQ_COUNT,
@@ -18,14 +18,29 @@ import {
  * Tried in order. All of these are zero-cost on OpenRouter, so the app works
  * on an account with no purchased credits; a paid model can be forced with
  * OPENROUTER_MODEL. Free endpoints rate-limit aggressively, hence the chain.
+ *
+ * `minimax/minimax-m3:free` was removed: OpenRouter answers it with
+ * "404 This model is unavailable for free", so it could never succeed and
+ * only added a guaranteed-wasted upstream call to every request. No
+ * replacement was invented — the remaining two are the ones actually
+ * observed working.
  */
 export const DEFAULT_MODELS = [
   "openrouter/free",
   "nvidia/nemotron-3-super-120b-a12b:free",
-  "minimax/minimax-m3:free",
 ] as const;
 
 const REQUEST_TIMEOUT_MS = 45_000;
+
+/**
+ * Hard ceiling for the whole fallback chain, across every model.
+ *
+ * Without it a student could wait minutes: each model gets the SDK's own
+ * timeout, and the chain walks them in turn. The deadline is enforced with an
+ * AbortController, so an in-flight request is cancelled rather than left to
+ * run out its own timeout, and no further model is started once it expires.
+ */
+const CHAIN_DEADLINE_MS = 30_000;
 
 /**
  * Codes where retrying a different model cannot help: the key itself is the
@@ -363,6 +378,25 @@ function mapApiError(error: APIError): TutorError {
 
 function toTutorError(error: unknown): TutorError {
   if (error instanceof TutorError) return error;
+  /*
+   * The SDK's own per-request timeout.
+   *
+   * `APIConnectionTimeoutError` extends `APIConnectionError`, which extends
+   * `APIError` — and it is constructed with `status === undefined`, so the
+   * generic branch below would file it under UPSTREAM and the student would
+   * see a generic failure instead of the timeout message. It has to be
+   * checked first.
+   *
+   * A plain `APIConnectionError` (connection refused, DNS failure) is *not* a
+   * timeout and still falls through to the generic branch.
+   */
+  if (error instanceof APIConnectionTimeoutError) {
+    return new TutorError(
+      "TIMEOUT",
+      `OpenRouter did not respond in time: ${error.message}`,
+      504,
+    );
+  }
   if (error instanceof APIError) return mapApiError(error);
   if (error instanceof Error) {
     if (error.name === "AbortError" || /timed? ?out/i.test(error.message)) {
@@ -428,25 +462,51 @@ function upstreamErrorMessage(completion: unknown): string {
     : "";
 }
 
+/**
+ * Per-request options for one upstream call.
+ *
+ * `timeout` is the smaller of the SDK's own limit and what is left of the
+ * chain budget; `signal` is the chain's AbortController, so the request is
+ * cancelled when the deadline expires instead of running on.
+ */
+type RequestOptions = {
+  signal: AbortSignal;
+  timeout: number;
+};
+
 async function requestLesson(
   client: OpenAI,
   model: string,
   topic: string,
-  subject?: string,
+  subject: string | undefined,
+  requestOptions: RequestOptions,
 ): Promise<TutorLesson> {
-  const completion = await client.chat.completions.create({
-    model,
-    temperature: 0.4,
-    // The lesson is bilingual and now carries key points, an example, and a
-    // glossary on top of the three MCQs. 1800 truncated it mid-JSON, which reads
-    // as BAD_SHAPE and burns a model from the chain for no reason.
-    max_tokens: 3000,
-    response_format: { type: "json_object" },
-    messages: [
-      { role: "system", content: buildSystemPrompt() },
-      { role: "user", content: buildUserPrompt(topic, subject) },
-    ],
-  });
+  const completion = await client.chat.completions.create(
+    {
+      model,
+      temperature: 0.4,
+      // The lesson is bilingual and now carries key points, an example, and a
+      // glossary on top of the three MCQs. 1800 truncated it mid-JSON, which reads
+      // as BAD_SHAPE and burns a model from the chain for no reason.
+      max_tokens: 3000,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: buildSystemPrompt() },
+        { role: "user", content: buildUserPrompt(topic, subject) },
+      ],
+    },
+    {
+      signal: requestOptions.signal,
+      timeout: requestOptions.timeout,
+      /*
+       * The model chain is the retry mechanism. The SDK's own retry sleeps
+       * uninterruptibly and can be stretched by a `retry-after` header, so it
+       * could push the chain past its deadline. One attempt per model keeps
+       * the deadline exact and spends less of a capped free tier.
+       */
+      maxRetries: 0,
+    },
+  );
 
   // Guard the array itself, not just its first element: when `choices` is
   // missing, `choices[0]?.` still throws a TypeError mid-failover.
@@ -480,6 +540,11 @@ async function requestLesson(
 /**
  * Generate a lesson, walking the model chain until one succeeds.
  * Throws `TutorError` when every candidate fails.
+ *
+ * The whole chain is bounded by `CHAIN_DEADLINE_MS`. The deadline is enforced
+ * by an AbortController, so a request that is still in flight when it expires
+ * is cancelled rather than left to run out its own timeout, and no further
+ * model is started once the budget is gone.
  */
 export async function generateLesson(
   topic: string,
@@ -489,16 +554,55 @@ export async function generateLesson(
   const models = resolveModels();
   let lastError: TutorError | null = null;
 
-  for (const model of models) {
-    try {
-      const lesson = await requestLesson(client, model, topic, subject);
-      return { lesson, model };
-    } catch (error) {
-      const mapped = toTutorError(error);
-      lastError = mapped;
-      console.error(`[tutor] ${model} failed (${mapped.code}): ${mapped.message}`);
-      if (NON_FAILOVER_CODES.has(mapped.code)) throw mapped;
+  const deadlineAt = Date.now() + CHAIN_DEADLINE_MS;
+  const controller = new AbortController();
+  const deadlineTimer = setTimeout(() => controller.abort(), CHAIN_DEADLINE_MS);
+
+  try {
+    for (const model of models) {
+      // What is left of the budget. A model that cannot be given a workable
+      // slice of the remaining time is not started at all.
+      const remaining = deadlineAt - Date.now();
+      if (remaining <= 0) {
+        lastError = new TutorError(
+          "TIMEOUT",
+          "The lesson took too long and the time ran out.",
+          504,
+        );
+        break;
+      }
+
+      try {
+        const lesson = await requestLesson(client, model, topic, subject, {
+          signal: controller.signal,
+          timeout: Math.min(REQUEST_TIMEOUT_MS, remaining),
+        });
+        return { lesson, model };
+      } catch (error) {
+        /*
+         * Our own deadline fired. The SDK turns a caller-abort into
+         * `APIUserAbortError`, which is an `APIError` with no status, so it
+         * would otherwise be reported as a generic upstream failure. Only the
+         * controller we own is treated this way — an abort from anywhere else
+         * keeps whatever classification the SDK gave it.
+         */
+        if (controller.signal.aborted) {
+          lastError = new TutorError(
+            "TIMEOUT",
+            "The lesson took too long and the time ran out.",
+            504,
+          );
+          break;
+        }
+
+        const mapped = toTutorError(error);
+        lastError = mapped;
+        console.error(`[tutor] ${model} failed (${mapped.code}): ${mapped.message}`);
+        if (NON_FAILOVER_CODES.has(mapped.code)) throw mapped;
+      }
     }
+  } finally {
+    clearTimeout(deadlineTimer);
   }
 
   throw (

@@ -101,7 +101,7 @@ const TUTOR_ERROR_MESSAGES: Record<TutorErrorCode, string> = {
   NO_CREDITS:
     "AI ka aaj ka free quota khatam ho gaya hai. Filhaal Quiz aur Report chalte rahenge — kal dobara koshish karein.",
   RATE_LIMITED:
-    "Bohat zyada requests aa gayi hain. Ek minute intezaar karein, phir dobara koshish karein.",
+    "AI service abhi busy hai, ya iske free quota khatam ho gaya hai. Thori der baad dobara koshish karein — tab tak Quiz aur Report chalte rahenge.",
   UNAUTHORIZED:
     "AI service ne request qubool nahi ki. Admin ko API key check karni hogi.",
   TIMEOUT:

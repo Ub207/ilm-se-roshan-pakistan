@@ -2,31 +2,28 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-@AGENTS.md
-
 ## Commands
 
 ```bash
 npm run dev       # Turbopack dev server on :3000
 npm run build     # Production build: compiles, typechecks, and prerenders every route
-npm run lint      # ESLint 9 flat config (eslint-config-next core-web-vitals + typescript)
-npm start         # Serve the production build
+npm run start     # Serve the production build
+npm run lint      # ESLint 9 flat config (eslint-config-next core-web-vitals + TypeScript)
 npx next typegen  # Regenerate route types / next-env.d.ts without a full build
 ```
 
-`npm run build` is the fastest complete check — it compiles with Turbopack, runs TypeScript, and prerenders all routes, so it catches type errors and render errors in one pass.
+- `npm run build` is the fastest complete check — it compiles with Turbopack, runs TypeScript, and prerenders all routes, so it catches type errors and render errors in one pass.
+- **Running a single test**: This repo has no test framework installed. To add one, run `npm install --save-dev vitest @testing-library/react` (or your preferred framework), then add a `test` script to `package.json`. Until then, `npm test` does not exist.
 
-There is no test framework, no `test` script, and no test file in this repo. `npm test` does not exist; testing would have to be set up from scratch.
-
-### Dev server behavior
+## Dev server behavior
 
 - Next 16 permits only **one `next dev` per project directory**. A second invocation refuses to start and prints the existing server's PID instead of picking another port — use the running server, or `taskkill /PID <pid> /F` first.
 - Dev logs go to `.next/dev/logs/next-development.log`.
-- Turbopack can cache a broken module from a mid-save write and keep reporting a stale error (e.g. `The default export is not a React Component in "/page"`) when the file on disk is valid. Confirm the source is fine with `npm run build`, then stop the server, `rm -rf .next/dev`, and restart.
+- Turbopack can cache a broken module from a mid-save write and keep reporting a stale error (e.g. `The default export is not a React Component in "/page"`). Confirm the source is fine with `npm run build`, then stop the server, `rm -rf .next/dev`, and restart.
 
 ## Architecture
 
-"Ilm Se Roshan Pakistan" is a hackathon-MVP App Router site — an AI learning companion aimed at Pakistani school students.
+"Ilm Se Roshan Pakistan" is a hackathon-MVP App Router site — an AI learning companion aimed at Pakistani school students (grades 5–10).
 
 Two things shape most edits:
 
@@ -35,12 +32,9 @@ Two things shape most edits:
 
 ### The AI tutor
 
-- `lib/openrouter.ts` — server-only OpenRouter client. Never import it from a Client Component; it reads `OPENROUTER_API_KEY`. `generateLesson` walks `DEFAULT_MODELS` (all zero-cost: `openrouter/free` → `nvidia/nemotron-3-super-120b-a12b:free` → `minimax/minimax-m3:free`) until one returns a usable lesson, so a rate-limited or malformed free-tier reply fails over instead of surfacing. `OPENROUTER_MODEL` prepends a forced model. `NON_FAILOVER_CODES` short-circuits the chain for key problems, where retrying cannot help.
-- `lib/tutor.ts` — the shared contract, imported by both server and client: `SUBJECTS`/`isSubject`, `TutorLesson`, the `TutorApiResponse` union, `MAX_TOPIC_LENGTH`, `MCQ_COUNT`, and `parseTutorLesson`. That parser is the trust boundary — it revalidates every model response (tolerating `correctIndex` sent as `"B"` or `"2"`, enforcing exactly 4 options) so a bad reply becomes a typed error, not a broken render. It also owns two things the browser depends on: `studentErrorMessage(code)`, the Roman-Urdu translation table the route uses so raw upstream text ("Add 10 credits to unlock…") never reaches a student, and `shuffleMcqOptions()`.
+- `lib/openrouter.ts` — server-only OpenRouter client. Never import from a Client Component; it reads `OPENROUTER_API_KEY`. `generateLesson` walks `DEFAULT_MODELS` (all zero-cost: `openrouter/free` → `nvidia/nemotron-3-super-120b-a12b:free`) until one returns a usable lesson, so a rate-limited or malformed free-tier reply fails over instead of surfacing. The whole chain is bounded by a 30-second deadline (an `AbortController`, with each request's timeout capped by the remaining budget and `maxRetries: 0` so the SDK's own backoff cannot push it past the deadline). `OPENROUTER_MODEL` prepends a forced model. `NON_FAILOVER_CODES` short-circuits the chain for key problems, where retrying cannot help.
+- `lib/tutor.ts` — the shared contract, imported by both server and client: `SUBJECTS`/`isSubject`, `TutorLesson`, the `TutorApiResponse` union, `MAX_TOPIC_LENGTH`, `MCQ_COUNT`, and `parseTutorLesson`. That parser is the trust boundary — it revalidates every model response (tolerating `correctIndex` sent as `"B"` or `"2"`, enforcing exactly 4 options) so a bad reply becomes a typed error, not a broken render. It also owns two things the browser depends on: `studentErrorMessage(code)`, the Roman-Urdu translation table the route uses so raw upstream text never reaches a student, and `shuffleMcqOptions()`.
 - **Always shuffle generated MCQs.** Every free model tested returns `correctIndex: 0` for all three questions, so an unshuffled lesson is answerable with "always pick A". `lib/openrouter.ts` applies `shuffleMcqOptions` after a lesson validates — deliberately outside `parseTutorLesson`, so validation stays deterministic.
-- `app/api/tutor/route.ts` — `force-dynamic`. Validates the body, applies a 12-request/60s in-memory limit keyed on `x-forwarded-for` **before** parsing the body, and returns `{ ok: true, model, ...lesson }` or `{ ok: false, code, error }`. `fail()` translates the code through `studentErrorMessage` and attaches the raw upstream text as `detail` **only when `NODE_ENV !== "production"`**; the full message is always `console.error`-logged server-side. The `GET` handler is a dev-only config check (key presence and model chain, never the key itself) and 404s in production. The limiter is per-instance, so serverless needs a shared store for real traffic.
-
-Success payloads are **flat**, not nested under a `lesson` key — clients narrow on `payload.ok` and then read `payload.explanation` / `payload.mcqs` / `payload.nextLesson` directly. On failure they read `payload.error` (already student-facing) and may read `payload.detail`, which is present in development only.
 
 ### Quiz and progress
 
@@ -69,19 +63,129 @@ Success payloads are **flat**, not nested under a `lesson` key — clients narro
 
 Student-facing copy is Roman Urdu mixed with English — button text `Mujhe Samjhao`, headings like `Apna imtihan lein`. Match that register when adding lessons or UI copy. Expect cSpell "unknown word" noise on it; that is intentional.
 
-
-## Conventions specific to this setup
-
-- **Typed route props are global, not imported.** `app/layout.tsx` uses `LayoutProps<"/">`; pages use `PageProps<'/route'>`. These are generated into `.next/types` by `next dev`, `next build`, or `next typegen` and are globally available — importing them is wrong. `params` and `searchParams` are Promises and must be awaited (or read with React's `use` in a Client Component).
-- **Tailwind v4, CSS-first.** There is no `tailwind.config.js` and there should not be one. Tailwind enters via `@import "tailwindcss"` in `app/globals.css`, and theme tokens are declared there inside `@theme inline`; `postcss.config.mjs` registers `@tailwindcss/postcss`. Add design tokens to `globals.css`.
-- `globals.css` sets `font-family` on `body` from the Geist CSS variables the root layout provides, so the theme font applies without needing a `font-sans` utility on every element.
-- Import alias is `@/*` → repo root, per `tsconfig.json`. `noUncheckedIndexedAccess` is **off**, so `array[0]` types as non-`undefined` — index access still needs a runtime guard where the value can genuinely be missing.
-- `.gitignore` ignores `.env*` but re-includes `!.env.example`. Keep that negation, or the committed env template silently disappears.
-
-## Environment
+### Environment
 
 `OPENROUTER_API_KEY` is required for `/tutor`; the rest of the app runs without it. `OPENROUTER_MODEL` and `NEXT_PUBLIC_SITE_URL` are optional. See `.env.example` and `README.md`.
 
-## AGENTS.md is generated
+### AGENTS.md note
 
-`AGENTS.md` holds a managed block between `<!-- BEGIN:nextjs-agent-rules -->` and `<!-- END:nextjs-agent-rules -->` that `next dev` rewrites on every start — deleting it from a diff only recreates the uncommitted change, so commit it alongside your work. Because `AGENTS.md` hosts that block, the generator skips `CLAUDE.md` entirely (see `node_modules/next/dist/server/lib/generate-agent-files.js:99`), so this file is safe to hand-edit.
+`AGENTS.md` holds a managed block between `<!-- BEGIN:nextjs-agent-rules -->` and `<!-- END:nextjs-agent-rules -->` that `next dev` rewrites on every start — deleting it from a diff only recreates the uncommitted change, so commit it alongside your work. Because `AGENTS.md` hosts that block, the Next.js agent-file generator skips `CLAUDE.md` entirely (see `node_modules/next/dist/server/lib/generate-agent-files.js:99`), so this file is safe to hand-edit.
+
+## Project layout
+
+```
+app/
+  layout.tsx            root chrome: fonts, metadata, header, footer, skip link
+  page.tsx              home — hero, subjects, how it works, features, benefits, CTA
+  globals.css           the whole design system (Tailwind v4 @theme, no config file)
+  error.tsx             route-level error boundary
+  not-found.tsx         404
+  api/tutor/route.ts    the only server route; the only reader of the API key
+  tutor/                page.tsx (server, reads params) + tutor-client.tsx
+  fractions/            page.tsx (server) + fractions-client.tsx — the Grade 5 visual lesson
+  quiz/                 page.tsx (server) + quiz-client.tsx
+  assessment/           page.tsx (server) + assessment-client.tsx
+components/
+  site-header.tsx       sticky nav with an active state
+  site-footer.tsx       brand, feature links, subject deep links, privacy line
+  mcq-option.tsx        one answer choice, shared by tutor and quiz
+  fraction-diagram.tsx  pie, bar and number line for the visual lesson
+  icons.tsx             inline SVG set
+lib/
+  tutor.ts              shared contract + runtime validation (server & client safe)
+  openrouter.ts         server-only AI client with model failover
+  fractions.ts          the visual lesson's content, in English and Roman Urdu
+  quiz.ts               25-question bank, answer key, round builder
+  progress.ts           localStorage store + summarise()
+  site.ts               site name, tagline, nav links, repo URL
+```
+
+### Notes that will save you an hour
+
+- Next 16 allows only **one `next dev` per project directory**. A second call prints the running server's PID instead of picking a new port.
+- Dev logs land in `.next/dev/logs/next-development.log` — the AI failover chain logs every model it tried and why each one failed.
+- Typed route props (`PageProps<'/tutor'>`, `LayoutProps<"/">`) are **global**; importing them is an error. `params` and `searchParams` are Promises.
+- Tailwind v4 is CSS-first. Add tokens to `@theme` in `app/globals.css`; do not create a `tailwind.config.js`.
+
+## Environment Variables
+
+Copy `.env.example` to `.env.local`. `.env.local` is git-ignored; `.env.example` holds placeholders only.
+
+| Variable | Required | Default | Purpose |
+| --- | --- | --- | --- |
+| `OPENROUTER_API_KEY` | **Yes** (for `/tutor`) | — | Server-side OpenRouter credential. Read only in `lib/openrouter.ts`. Never exposed to the browser. |
+| `OPENROUTER_MODEL` | No | unset | Prepends one model to the failover chain. A paid model needs credits on the account. |
+| `NEXT_PUBLIC_SITE_URL` | No | `http://localhost:3000` | Sent as `HTTP-Referer` for OpenRouter dashboard attribution. Set to the deployed URL in production. |
+
+Only `NEXT_PUBLIC_SITE_URL` carries the `NEXT_PUBLIC_` prefix, and it is a public URL by definition. The key has no prefix, is read in one server-only module, and cannot reach a Client Component.
+
+## Deployment
+
+**Vercel** (recommended — zero config for the Next.js preset):
+
+1. Push to GitHub.
+2. On Vercel, **Add New → Project** and import the repository. The Next.js preset is detected; leave the build command and output directory alone.
+3. Add the environment variables under **Settings → Environment Variables**:
+   - `OPENROUTER_API_KEY` — your key, for Production **and** Preview.
+   - `NEXT_PUBLIC_SITE_URL` — the deployed URL, e.g. `https://ilm-se-roshan-pakistan.vercel.app`.
+4. Deploy. `/`, `/quiz`, and `/assessment` are served as static HTML; `/api/tutor` runs as a serverless function.
+
+```bash
+# or from the CLI
+npm i -g vercel
+vercel            # preview deployment
+vercel --prod     # production
+```
+
+**Anywhere else.** Any Node host works: `npm ci && npm run build && npm start` behind a reverse proxy, with the same two environment variables set. Nothing in the app is Vercel-specific — no edge config, no KV, no image optimisation service.
+
+**Deployment checklist**
+
+- [ ] `OPENROUTER_API_KEY` set on the host, not in the repo.
+- [ ] `NEXT_PUBLIC_SITE_URL` matches the real origin.
+- [ ] `.env.local` is not in the commit (`git check-ignore -v .env.local`).
+- [ ] `npm run build` passes locally first.
+- [ ] `GET /api/tutor` returns **404** in production — the health endpoint is development-only on purpose, so a deployed app does not advertise which model chain and configuration it is running.
+
+**One caveat worth knowing before a demo.** The model chain is all free-tier, and OpenRouter caps free-model requests per day per account. When that cap is hit every model in the chain returns 429, and the tutor shows its rate-limited message with a link to the quiz instead of failing blank. If you are demoing to a schedule, either add a few credits to the OpenRouter account or set `OPENROUTER_MODEL` to a cheap paid model for the day.
+
+## System architecture diagram
+
+```
+                          ┌──────────────────────────────┐
+	   Browser                │  Server (Vercel / next dev)  │        Upstream
+	 ───────────              └──────────────────────────────┘      ────────
+
+ /  ──────────────── Server Component, static ─┐
+ /quiz  ─────────── static shell + client ─────┤   no network, no secrets
+ /assessment  ───── static shell + client ─────┘
+
+ /tutor  ────────── Server Component reads ?subject= & ?topic=
+      │                    │
+      │                    └─> tutor-client.tsx  (form, states, MCQs)
+      │                                │
+      │  POST { topic, subject }        │
+      └────────────────────────────────>│
+                                        v
+                         app/api/tutor/route.ts
+                         1. rate limit  (before body parse)
+                         2. validate topic / subject
+                         3. delegate ──> lib/openrouter.ts
+                                              │  reads OPENROUTER_API_KEY
+                                              │  walks the model chain
+                                              └──────────────> OpenRouter API
+                                                                    │
+                         lib/tutor.ts  <── raw JSON ────────────────┘
+                         parseTutorLesson() = the trust boundary
+                         shuffleMcqOptions() = answer position
+                                        │
+                         { ok, model, topic, explanation, keyPoints,
+                           example, vocabulary, mcqs, nextLesson }
+                                        │
+      <─────────────────────────────────┘
+
+ localStorage  <──  lib/progress.ts  <──  quiz attempts (per answer:
+   "irp.quiz-attempts.v1"                 subject, topic, correct)
+        │
+        └──> summarise()  ──>  score · strong areas · weak areas · next lesson
+```

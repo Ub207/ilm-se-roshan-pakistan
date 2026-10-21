@@ -5,6 +5,7 @@ import {
   ArrowRightIcon,
   BoltIcon,
   BookIcon,
+  CalculatorIcon,
   ChartIcon,
   CheckIcon,
   ClockIcon,
@@ -16,8 +17,9 @@ import {
   SUBJECT_ICONS,
   TargetIcon,
 } from "@/components/icons";
+import { FractionDiagram } from "@/components/fraction-diagram";
 import { QUIZ_QUESTIONS } from "@/lib/quiz";
-import { SITE_TAGLINE } from "@/lib/site";
+import { SITE_TAGLINE, VISUAL_LESSON } from "@/lib/site";
 import { SUBJECTS, MCQ_COUNT, type Subject } from "@/lib/tutor";
 
 export const metadata: Metadata = {
@@ -61,7 +63,7 @@ const FEATURES = [
   {
     Icon: SparkIcon,
     title: "Live AI tutoring",
-    body: "Har lesson AI live banata hai — pehle se likha hua jawab nahi.",
+    body: "Har AI lesson live banata hai — pehle se likha hua jawab nahi.",
   },
   {
     Icon: QuizIcon,
@@ -282,6 +284,53 @@ export default function Home() {
             );
           })}
         </ul>
+      </section>
+
+      {/*
+        The Grade 5 visual lesson.
+        A worked example a student can open in one click, sitting next to the
+        subject cards: same fonts, same palette, same card treatment — but a
+        single wide card, because it is one lesson rather than a subject.
+      */}
+      <section
+        aria-labelledby="visual-lesson-heading"
+        className="border-t border-hairline"
+      >
+        <div className="mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-16">
+          <div className="card card-pad flex flex-col gap-7 sm:flex-row sm:items-center sm:gap-10">
+            <div className="min-w-0 flex-1">
+              <p className="eyebrow">
+                <CalculatorIcon className="h-4 w-4" />
+                {VISUAL_LESSON.label} · Grade 5
+              </p>
+              <h2
+                id="visual-lesson-heading"
+                className="mt-1.5 text-2xl font-bold tracking-tight sm:text-3xl"
+              >
+                Fractions ko dekhein
+              </h2>
+              <p className="mt-2.5 max-w-prose leading-relaxed text-muted">
+                {VISUAL_LESSON.body}
+              </p>
+              <Link
+                href={VISUAL_LESSON.href}
+                className="btn btn-lg btn-primary mt-5"
+              >
+                Visual lesson kholen
+                <ArrowRightIcon className="h-5 w-5" />
+              </Link>
+            </div>
+
+            {/*
+              The very diagram the lesson opens with, drawn by the same
+              component — so the card cannot show a different fraction from
+              the one the student will meet.
+            */}
+            <div className="w-full shrink-0 sm:w-56">
+              <FractionDiagram shaded={[0, 1, 2]} denominator={4} />
+            </div>
+          </div>
+        </div>
       </section>
 
       <section
